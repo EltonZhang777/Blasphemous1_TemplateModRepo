@@ -90,6 +90,397 @@ class RepositoryWorkflowTests(unittest.TestCase):
                 )
                 assert_generated_ci_contract(case_dir)
 
+    def test_generated_ci_contract_rejects_step_mapping_bypasses(self):
+        workflow_dir = REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
+        build = (workflow_dir / "build.yml").read_text(encoding="utf-8")
+        pull_request = (workflow_dir / "validate-pr.yml").read_text(
+            encoding="utf-8"
+        )
+        checkout_step = (
+            "      - name: Checkout Repository\n"
+            "        uses: actions/checkout@v7\n"
+        )
+        setup_step = (
+            "      - name: Setup .NET\n"
+            "        uses: actions/setup-dotnet@v6\n"
+            "        with:\n"
+            "          dotnet-version: 10.0.x\n"
+        )
+        resolve_step = (
+            "      - name: Resolve solution and project\n"
+            "        run: |\n"
+            "          $solutions = @(Get-ChildItem -LiteralPath . -Filter *.sln -File)\n"
+            "          $projects = @(Get-ChildItem -LiteralPath . -Filter *.csproj -File)\n"
+            "          if ($solutions.Count -ne 1 -or $projects.Count -ne 1) {\n"
+            "            throw 'Expected exactly one solution and one root project.'\n"
+            "          }\n"
+            '          "SOLUTION=$($solutions[0].Name)" >> $env:GITHUB_ENV\n'
+            '          "PROJECT=$($projects[0].Name)" >> $env:GITHUB_ENV\n'
+        )
+        restore_step = (
+            "      - name: Restore\n"
+            "        run: dotnet restore $env:SOLUTION\n"
+        )
+        invalid_cases = (
+            (
+                "step-level if",
+                pull_request.replace(
+                    "      - name: Build\n",
+                    "      - name: Build\n        if: false\n",
+                    1,
+                ),
+                "unsupported step control",
+            ),
+            (
+                "step-level continue-on-error",
+                pull_request.replace(
+                    "      - name: Test\n",
+                    "      - name: Test\n        continue-on-error: true\n",
+                    1,
+                ),
+                "unsupported step control",
+            ),
+            (
+                "step-level env",
+                pull_request.replace(
+                    restore_step,
+                    "      - name: Restore\n"
+                    "        env:\n"
+                    "          SOLUTION: fake.sln\n"
+                    "        run: dotnet restore $env:SOLUTION\n",
+                    1,
+                ),
+                "unsupported step control",
+            ),
+            (
+                "step-level shell",
+                pull_request.replace(
+                    "      - name: Resolve solution and project\n"
+                    "        run: |\n",
+                    "      - name: Resolve solution and project\n"
+                    "        shell: cmd\n"
+                    "        run: |\n",
+                    1,
+                ),
+                "unsupported step control",
+            ),
+            (
+                "unsupported with on command step",
+                pull_request.replace(
+                    "      - name: Build\n",
+                    "      - name: Build\n"
+                    "        with:\n"
+                    "          configuration: Debug\n",
+                    1,
+                ),
+                "unsupported step control",
+            ),
+            (
+                "unknown step control",
+                pull_request.replace(
+                    "      - name: Build\n",
+                    "      - name: Build\n"
+                    "        timeout-minutes: 5\n",
+                    1,
+                ),
+                "unsupported step control",
+            ),
+            (
+                "run on checkout action",
+                pull_request.replace(
+                    checkout_step,
+                    checkout_step + "        run: echo skipped\n",
+                    1,
+                ),
+                "unsupported step control",
+            ),
+            (
+                "run on setup action",
+                pull_request.replace(
+                    setup_step,
+                    setup_step + "        run: echo skipped\n",
+                    1,
+                ),
+                "unsupported step control",
+            ),
+            (
+                "uses on command step",
+                pull_request.replace(
+                    "      - name: Build\n",
+                    "      - name: Build\n"
+                    "        uses: actions/setup-dotnet@v6\n",
+                    1,
+                ),
+                "unsupported step control",
+            ),
+            (
+                "checkout ref override",
+                pull_request.replace(
+                    checkout_step,
+                    checkout_step
+                    + "        with:\n"
+                    "          ref: feature-branch\n",
+                    1,
+                ),
+                "input override",
+            ),
+            (
+                "checkout repository override",
+                pull_request.replace(
+                    checkout_step,
+                    checkout_step
+                    + "        with:\n"
+                    "          repository: attacker/template\n",
+                    1,
+                ),
+                "input override",
+            ),
+            (
+                "checkout unrelated input",
+                pull_request.replace(
+                    checkout_step,
+                    checkout_step
+                    + "        with:\n"
+                    "          submodules: true\n",
+                    1,
+                ),
+                "input override",
+            ),
+            (
+                "setup extra input",
+                pull_request.replace(
+                    setup_step,
+                    setup_step.replace(
+                        "          dotnet-version: 10.0.x\n",
+                        "          dotnet-version: 10.0.x\n"
+                        "          global-json-file: global.json\n",
+                        1,
+                    ),
+                    1,
+                ),
+                "only dotnet-version",
+            ),
+            (
+                "setup wrong dotnet version",
+                pull_request.replace(
+                    setup_step,
+                    setup_step.replace("10.0.x", "9.0.x", 1),
+                    1,
+                ),
+                r"must use \.NET 10\.0\.x",
+            ),
+            (
+                "hollow setup action",
+                pull_request.replace(
+                    setup_step,
+                    "      - name: Setup .NET\n"
+                    "        run: Write-Host 'actions/setup-dotnet@v6 "
+                    "dotnet-version: 10.0.x'\n",
+                    1,
+                ),
+                r"must use actions/setup-dotnet@v6 exactly",
+            ),
+            (
+                "hollow checkout action",
+                pull_request.replace(
+                    checkout_step,
+                    "      - name: Checkout Repository\n"
+                    "        run: Write-Host 'actions/checkout@v7'\n",
+                    1,
+                ),
+                r"must use actions/checkout@v7 exactly",
+            ),
+            (
+                "hollow solution resolution",
+                pull_request.replace(
+                    resolve_step,
+                    "      - name: Resolve solution and project\n"
+                    "        run: |\n"
+                    "          Write-Host 'Expected exactly one solution and "
+                    "one root project.'\n"
+                    '          Write-Host "SOLUTION=$($solutions[0].Name)"\n'
+                    '          Write-Host "PROJECT=$($projects[0].Name)"\n',
+                    1,
+                ),
+                "exact solution and project resolution",
+            ),
+            (
+                "incomplete solution resolution",
+                pull_request.replace(
+                    "          if ($solutions.Count -ne 1 -or "
+                    "$projects.Count -ne 1) {\n",
+                    "          if ($false) {\n",
+                    1,
+                ),
+                "exact solution and project resolution",
+            ),
+            (
+                "hollow restore",
+                pull_request.replace(
+                    restore_step,
+                    "      - name: Restore\n"
+                    "        run: Write-Host 'dotnet restore $env:SOLUTION'\n",
+                    1,
+                ),
+                "exact restore command",
+            ),
+            (
+                "duplicate step key",
+                pull_request.replace(
+                    "      - name: Build\n"
+                    "        run: dotnet build $env:SOLUTION --configuration "
+                    "Release --no-restore -p:DeployToGame=false\n",
+                    "      - name: Build\n"
+                    "        run: dotnet build $env:SOLUTION --configuration "
+                    "Release --no-restore -p:DeployToGame=false\n"
+                    "        run: dotnet build $env:SOLUTION --configuration "
+                    "Release --no-restore -p:DeployToGame=false\n",
+                    1,
+                ),
+                "duplicate",
+            ),
+            (
+                "spaced release operation",
+                pull_request.replace(
+                    checkout_step,
+                    checkout_step
+                    + "        run: gh    release create validation\n",
+                    1,
+                ),
+                "release operation",
+            ),
+            (
+                "spaced package publication",
+                pull_request.replace(
+                    checkout_step,
+                    checkout_step
+                    + "        run: dotnet    nuget    push\n",
+                    1,
+                ),
+                "package publication",
+            ),
+        )
+
+        for name, mutated, expected_error in invalid_cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                self.assertNotEqual(mutated, pull_request, name)
+                case_dir = Path(directory)
+                (case_dir / "build.yml").write_text(build, encoding="utf-8")
+                (case_dir / "validate-pr.yml").write_text(
+                    mutated, encoding="utf-8"
+                )
+                with self.assertRaisesRegex(AssertionError, expected_error):
+                    assert_generated_ci_contract(case_dir)
+
+    def test_generated_ci_contract_rejects_defaults_bypasses(self):
+        workflow_dir = REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
+        build = (workflow_dir / "build.yml").read_text(encoding="utf-8")
+        pull_request = (workflow_dir / "validate-pr.yml").read_text(
+            encoding="utf-8"
+        )
+        canonical_defaults = (
+            "defaults:\n"
+            "  run:\n"
+            "    shell: pwsh\n"
+        )
+        invalid_cases = (
+            (
+                "defaults shell changed",
+                build,
+                pull_request.replace(
+                    canonical_defaults,
+                    "defaults:\n  run:\n    shell: cmd\n",
+                    1,
+                ),
+                r"defaults\.run\.shell must be pwsh",
+            ),
+            (
+                "defaults working directory",
+                build,
+                pull_request.replace(
+                    "  run:\n    shell: pwsh\n",
+                    "  run:\n    shell: pwsh\n    working-directory: .\n",
+                    1,
+                ),
+                r"defaults\.run must declare only shell",
+            ),
+            (
+                "defaults unknown run key",
+                build,
+                pull_request.replace(
+                    "  run:\n    shell: pwsh\n",
+                    "  run:\n    shell: pwsh\n    env:\n      CI: true\n",
+                    1,
+                ),
+                r"defaults\.run must declare only shell",
+            ),
+            (
+                "defaults unknown key",
+                build,
+                pull_request.replace(
+                    canonical_defaults,
+                    "defaults:\n"
+                    "  run:\n"
+                    "    shell: pwsh\n"
+                    "  env:\n"
+                    "    CI: true\n",
+                    1,
+                ),
+                r"defaults must declare only run",
+            ),
+            (
+                "missing defaults",
+                build,
+                pull_request.replace(canonical_defaults, "", 1),
+                "one top-level defaults block",
+            ),
+            (
+                "inline defaults run",
+                build,
+                pull_request.replace(
+                    canonical_defaults,
+                    "defaults:\n  run: {shell: pwsh}\n",
+                    1,
+                ),
+                r"defaults\.run must be a mapping",
+            ),
+            (
+                "unknown top-level key",
+                build,
+                pull_request.replace(
+                    "jobs:\n",
+                    "concurrency:\n  group: pr\njobs:\n",
+                    1,
+                ),
+                "Unsupported top-level key: concurrency",
+            ),
+            (
+                "build defaults shell changed",
+                build.replace(
+                    canonical_defaults,
+                    "defaults:\n  run:\n    shell: cmd\n",
+                    1,
+                ),
+                pull_request,
+                r"defaults\.run\.shell must be pwsh",
+            ),
+        )
+
+        for name, build_text, pull_request_text, expected_error in invalid_cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                self.assertNotEqual(
+                    (build_text, pull_request_text), (build, pull_request), name
+                )
+                case_dir = Path(directory)
+                (case_dir / "build.yml").write_text(
+                    build_text, encoding="utf-8"
+                )
+                (case_dir / "validate-pr.yml").write_text(
+                    pull_request_text, encoding="utf-8"
+                )
+                with self.assertRaisesRegex(AssertionError, expected_error):
+                    assert_generated_ci_contract(case_dir)
+
     def test_generated_ci_contract_rejects_unsafe_variants(self):
         workflow_dir = REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
         build = (workflow_dir / "build.yml").read_text(encoding="utf-8")

@@ -28,6 +28,19 @@ FORMATTING_STEPS = (
     "Restore",
     "Check formatting",
 )
+CHECKOUT_ACTION = "actions/checkout@v7"
+SETUP_DOTNET_ACTION = "actions/setup-dotnet@v6"
+DOTNET_VERSION = "10.0.x"
+RESOLVE_COMMANDS = (
+    "$solutions = @(Get-ChildItem -LiteralPath . -Filter *.sln -File)",
+    "$projects = @(Get-ChildItem -LiteralPath . -Filter *.csproj -File)",
+    "if ($solutions.Count -ne 1 -or $projects.Count -ne 1) {",
+    "  throw 'Expected exactly one solution and one root project.'",
+    "}",
+    '"SOLUTION=$($solutions[0].Name)" >> $env:GITHUB_ENV',
+    '"PROJECT=$($projects[0].Name)" >> $env:GITHUB_ENV',
+)
+RESTORE_COMMAND = "dotnet restore $env:SOLUTION"
 RELEASE_BUILD_COMMAND = (
     "dotnet build $env:SOLUTION --configuration Release --no-restore "
     "-p:DeployToGame=false"
@@ -72,14 +85,23 @@ def _strip_yaml_comments(workflow):
 
 
 def _assert_supported_top_level_keys(workflow):
-    key_pattern = re.compile(r"^[A-Za-z0-9_-]+:(?:[ \t].*)?$")
+    key_pattern = re.compile(r"^([A-Za-z0-9_-]+):(?:[ \t].*)?$")
+    allowed_keys = {"name", "on", "permissions", "defaults", "jobs"}
+    seen = set()
     for line in workflow.splitlines():
         if not line.strip() or line[0].isspace():
             continue
-        if not key_pattern.match(line):
+        match = key_pattern.match(line)
+        if not match:
             raise AssertionError(
                 f"Unsupported YAML top-level mapping key: {line.strip()}"
             )
+        key = match.group(1)
+        if key not in allowed_keys:
+            raise AssertionError(f"Unsupported top-level key: {key}")
+        if key in seen:
+            raise AssertionError(f"Duplicate top-level key: {key}")
+        seen.add(key)
 
 
 def _top_level_block(workflow, key):
@@ -132,6 +154,51 @@ def _mapping_blocks(block, indent):
     return result
 
 
+def _mapping_entries(block, indent, label):
+    key_pattern = re.compile(rf"^ {{{indent}}}([A-Za-z0-9_-]+):[ \t]*(.*)$")
+    entries = {}
+    lines = block.splitlines()
+    index = 0
+    while index < len(lines):
+        line = lines[index]
+        if not line.strip():
+            index += 1
+            continue
+        leading_spaces = len(line) - len(line.lstrip(" "))
+        if leading_spaces < indent:
+            raise AssertionError(
+                f"{label} contains content outside its mapping: {line.strip()}"
+            )
+        if leading_spaces > indent:
+            raise AssertionError(
+                f"{label} contains a malformed nested entry: {line.strip()}"
+            )
+        match = key_pattern.match(line)
+        if not match:
+            raise AssertionError(
+                f"{label} contains unsupported mapping key: {line.strip()}"
+            )
+        name = match.group(1)
+        if name in entries:
+            raise AssertionError(f"{label} contains duplicate key: {name}")
+        inline_value = match.group(2).strip()
+        body_lines = []
+        index += 1
+        while index < len(lines):
+            nested = lines[index]
+            if not nested.strip():
+                body_lines.append(nested)
+                index += 1
+                continue
+            nested_indent = len(nested) - len(nested.lstrip(" "))
+            if nested_indent <= indent:
+                break
+            body_lines.append(nested)
+            index += 1
+        entries[name] = (inline_value, "\n".join(body_lines).strip("\n"))
+    return entries
+
+
 def _sequence_value(inline_value, body, item_indent, label):
     if inline_value:
         if not (inline_value.startswith("[") and inline_value.endswith("]")):
@@ -165,6 +232,22 @@ def _assert_read_only_permissions(workflow):
         raise AssertionError("Workflow permissions must grant only contents.")
     if values["contents"][0] != "read" or values["contents"][1].strip():
         raise AssertionError("Workflow permissions must be contents: read.")
+
+
+def _assert_execution_defaults(workflow):
+    defaults = _top_level_block(workflow, "defaults")
+    values = _mapping_blocks(defaults, 2)
+    if set(values) != {"run"}:
+        raise AssertionError("Workflow defaults must declare only run.")
+    inline_value, run_body = values["run"]
+    if inline_value or not run_body.strip():
+        raise AssertionError("Workflow defaults.run must be a mapping.")
+    run_values = _mapping_blocks(run_body, 4)
+    if set(run_values) != {"shell"}:
+        raise AssertionError("Workflow defaults.run must declare only shell.")
+    shell_inline, shell_body = run_values["shell"]
+    if shell_inline != "pwsh" or shell_body.strip():
+        raise AssertionError("Workflow defaults.run.shell must be pwsh.")
 
 
 def _assert_job_shape(job_body, job_name):
@@ -219,8 +302,9 @@ def _assert_no_forbidden_workflow_features(workflow):
         "NuGet/login": "publishing credential",
     }
     lowered = workflow.casefold()
+    normalized = re.sub(r"\s+", " ", lowered)
     for text, description in forbidden.items():
-        if text.casefold() in lowered:
+        if text.casefold() in normalized:
             raise AssertionError(f"Generated CI must not use {description}.")
     if re.search(r"(?i)\bsecrets(?:\.|\[|:)", workflow):
         raise AssertionError("Generated CI must not reference secrets.")
@@ -252,57 +336,103 @@ def _job_step_bodies(job_body):
 
 
 def _assert_steps(job_values, expected_steps, job_name):
-    steps = _job_step_bodies(job_values["steps"][1])
-    if tuple(steps) != expected_steps:
+    raw_steps = _job_step_bodies(job_values["steps"][1])
+    if tuple(raw_steps) != expected_steps:
         raise AssertionError(
             f"{job_name} steps must be exactly {expected_steps!r}; "
-            f"got {tuple(steps)!r}."
+            f"got {tuple(raw_steps)!r}."
         )
-    return steps
+    return {
+        name: _mapping_entries(body, 8, f"{job_name} step {name}")
+        for name, body in raw_steps.items()
+    }
+
+
+def _assert_step_shape(step, allowed_keys, job_name, label):
+    unexpected = set(step) - set(allowed_keys)
+    if unexpected:
+        names = ", ".join(sorted(unexpected))
+        raise AssertionError(
+            f"{job_name} {label} contains unsupported step control(s): {names}."
+        )
+
+
+def _assert_action_reference(step, expected, job_name, label):
+    if step.get("uses") != (expected, ""):
+        raise AssertionError(f"{job_name} {label} must use {expected} exactly.")
+
+
+def _assert_checkout_step(step, job_name):
+    _assert_action_reference(step, CHECKOUT_ACTION, job_name, "Checkout Repository")
+    if "with" in step:
+        raise AssertionError(
+            f"{job_name} Checkout Repository must not declare input overrides."
+        )
+    _assert_step_shape(step, {"uses"}, job_name, "Checkout Repository")
+
+
+def _assert_setup_step(step, job_name):
+    _assert_action_reference(step, SETUP_DOTNET_ACTION, job_name, "Setup .NET")
+    with_inline, with_body = step.get("with", ("", ""))
+    if with_inline or not with_body.strip():
+        raise AssertionError(
+            f"{job_name} Setup .NET must declare its inputs as a mapping."
+        )
+    inputs = _mapping_entries(with_body, 10, f"{job_name} Setup .NET inputs")
+    if set(inputs) != {"dotnet-version"}:
+        raise AssertionError(
+            f"{job_name} Setup .NET must declare only dotnet-version."
+        )
+    version_inline, version_body = inputs["dotnet-version"]
+    if version_body.strip() or version_inline != DOTNET_VERSION:
+        raise AssertionError(f"{job_name} Setup .NET must use .NET 10.0.x.")
+    _assert_step_shape(step, {"uses", "with"}, job_name, "Setup .NET")
 
 
 def _assert_common_step_commands(steps, job_name):
-    if "actions/checkout@v7" not in steps["Checkout Repository"]:
-        raise AssertionError(f"{job_name} must checkout the submitted revision.")
-    setup = steps["Setup .NET"]
-    if "actions/setup-dotnet@v6" not in setup or "dotnet-version: 10.0.x" not in setup:
-        raise AssertionError(f"{job_name} must use the supported .NET 10 setup.")
-    resolve = steps["Resolve solution and project"]
-    for marker in (
-        "Expected exactly one solution and one root project.",
-        "SOLUTION=$($solutions[0].Name)",
-        "PROJECT=$($projects[0].Name)",
-    ):
-        if marker not in resolve:
-            raise AssertionError(f"{job_name} lost solution/project resolution.")
-    if "dotnet restore $env:SOLUTION" not in steps["Restore"]:
-        raise AssertionError(f"{job_name} must restore the generated solution.")
+    _assert_checkout_step(steps["Checkout Repository"], job_name)
+    _assert_setup_step(steps["Setup .NET"], job_name)
+    _assert_run_commands(
+        steps["Resolve solution and project"],
+        RESOLVE_COMMANDS,
+        job_name,
+        "solution and project resolution command block",
+    )
+    _assert_run_commands(
+        steps["Restore"],
+        (RESTORE_COMMAND,),
+        job_name,
+        "restore command",
+    )
 
 
-def _run_lines(step_body, label):
-    match = re.search(r"(?m)^        run:[ \t]*(.*)$", step_body)
-    if not match:
-        raise AssertionError(f"{label} must declare a run command.")
-    inline_value = match.group(1).strip()
+def _run_commands(step, job_name, label):
+    _assert_step_shape(step, {"run"}, job_name, label)
+    inline_value, body = step.get("run", ("", ""))
     if inline_value != "|":
         if not inline_value:
-            raise AssertionError(f"{label} must declare a run command.")
+            raise AssertionError(f"{job_name} {label} must declare a run command.")
+        if body.strip():
+            raise AssertionError(
+                f"{job_name} {label} contains a malformed command block."
+            )
         return (inline_value,)
-
     commands = []
-    for line in step_body[match.end() :].splitlines():
+    for line in body.splitlines():
         if not line.strip():
             continue
         if not line.startswith("          "):
-            raise AssertionError(f"{label} contains a malformed command block.")
+            raise AssertionError(
+                f"{job_name} {label} contains a malformed command block."
+            )
         commands.append(line[10:])
     if not commands:
-        raise AssertionError(f"{label} must declare a run command.")
+        raise AssertionError(f"{job_name} {label} must declare a run command.")
     return tuple(commands)
 
 
-def _assert_run_commands(step_body, expected, job_name, label):
-    commands = _run_lines(step_body, f"{job_name} {label}")
+def _assert_run_commands(step, expected, job_name, label):
+    commands = _run_commands(step, job_name, label)
     if commands != expected:
         raise AssertionError(f"{job_name} must contain the exact {label}.")
 
@@ -329,9 +459,10 @@ def _assert_formatting_commands(steps, job_name):
         job_name,
         "CRLF enforcement command",
     )
-    commands = _run_lines(
+    commands = _run_commands(
         steps["Check formatting"],
-        f"{job_name} whitespace and style verification",
+        job_name,
+        "whitespace and style verification",
     )
     if WHITESPACE_COMMAND not in commands:
         raise AssertionError(
@@ -349,6 +480,7 @@ def _assert_formatting_commands(steps, job_name):
 
 def _assert_pull_request_workflow(workflow):
     _assert_supported_top_level_keys(workflow)
+    _assert_execution_defaults(workflow)
     if _top_level_scalar(workflow, "name") != "Validate Pull Request":
         raise AssertionError(
             "Generated pull-request workflow must be named Validate Pull Request."
@@ -403,6 +535,7 @@ def _assert_pull_request_workflow(workflow):
 
 def _assert_build_workflow(workflow):
     _assert_supported_top_level_keys(workflow)
+    _assert_execution_defaults(workflow)
     if _top_level_scalar(workflow, "name") != "Build":
         raise AssertionError("Generated push workflow must be named Build.")
     _assert_read_only_permissions(workflow)
