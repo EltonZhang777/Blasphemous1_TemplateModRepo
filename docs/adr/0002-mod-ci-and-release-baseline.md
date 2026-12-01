@@ -21,7 +21,7 @@ Generated Mod repositories must verify the Mod and its tests, create a usable Mo
 - Publish NuGet with `NuGet/login@v1` and OIDC. The release job has `id-token: write`; pull request jobs do not receive publishing credentials.
 - Skip NuGet when `NUGET_USERNAME` is missing and warn. A present credential rejected by NuGet fails the release job.
 - Skip Discord when `WEBHOOK_URL` is missing and warn. Notify only for a published, non-prerelease release.
-- Normalize tracked C# files to CRLF before validation. Fail if normalization changes the checkout.
+- Normalize tracked C# files to CRLF before validation. Fail if normalization changes the checkout. **Locally amended by ticket #76: read-only validation of tracked C# files; fail and report paths without writing, normalizing, or replacing content.**
 - Validate generated repositories and the Test Template Package on `windows-latest` and .NET 10.
 - Publish `Blasphemous1.ModTest.Templates` with trusted publishing on an eligible version tag.
 - Do not create a GitHub release for the meta-repository template package.

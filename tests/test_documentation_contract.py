@@ -177,7 +177,7 @@ class DocumentationContractTests(unittest.TestCase):
             sources=(ADR_0004, ADR_0007, GLOSSARY),
         )
 
-    def test_generated_pr_validation_adr_and_local_amendment_resolve(self):
+    def test_generated_pr_validation_and_crlf_local_amendments_resolve(self):
         self.assertTrue(
             ADR_0008.is_file(),
             "Meta-Repository Documentation: ADR-0008 does not exist",
@@ -186,10 +186,21 @@ class DocumentationContractTests(unittest.TestCase):
             "Locally amended by [ADR-0008]"
             "(0008-validate-generated-pull-requests-on-every-target-branch.md)"
         )
+        crlf_amendment = (
+            "Locally amended by ticket #76: read-only validation of tracked "
+            "C# files; fail and report paths without writing, normalizing, "
+            "or replacing content."
+        )
+        adr_0002 = ADR_0002.read_text(encoding="utf-8")
         self.assertIn(
             amendment,
-            ADR_0002.read_text(encoding="utf-8"),
-            "ADR-0002 must locally amend only its main-only pull-request statement",
+            adr_0002,
+            "ADR-0002 must retain its main-only pull-request local amendment",
+        )
+        self.assertIn(
+            crlf_amendment,
+            adr_0002,
+            "ADR-0002 must locally amend its CRLF rule to read-only validation",
         )
         assert_markdown_contract(
             self,
