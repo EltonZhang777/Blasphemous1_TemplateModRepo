@@ -54,6 +54,42 @@ class RepositoryWorkflowTests(unittest.TestCase):
             REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
         )
 
+    def test_generated_ci_contract_accepts_read_only_job_permissions(self):
+        workflow_dir = REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
+        build = (workflow_dir / "build.yml").read_text(encoding="utf-8")
+        pull_request = (workflow_dir / "validate-pr.yml").read_text(
+            encoding="utf-8"
+        )
+        placements = {
+            "contents before runs-on": pull_request.replace(
+                "  formatting:\n    runs-on: windows-latest\n",
+                "  formatting:\n"
+                "    permissions:\n"
+                "      contents: read\n"
+                "    runs-on: windows-latest\n",
+                1,
+            ),
+            "actions after steps": (
+                pull_request.rstrip()
+                + "\n\n"
+                + "    permissions:\n"
+                + "      actions: read\n"
+            ),
+        }
+
+        for name, mutated_pull_request in placements.items():
+            with (
+                self.subTest(permissions=name),
+                tempfile.TemporaryDirectory() as directory,
+            ):
+                self.assertNotEqual(mutated_pull_request, pull_request)
+                case_dir = Path(directory)
+                (case_dir / "build.yml").write_text(build, encoding="utf-8")
+                (case_dir / "validate-pr.yml").write_text(
+                    mutated_pull_request, encoding="utf-8"
+                )
+                assert_generated_ci_contract(case_dir)
+
     def test_generated_ci_contract_rejects_unsafe_variants(self):
         workflow_dir = REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
         build = (workflow_dir / "build.yml").read_text(encoding="utf-8")
@@ -108,6 +144,64 @@ class RepositoryWorkflowTests(unittest.TestCase):
                 "only explicit event types",
             ),
             (
+                "quoted branch filter",
+                pull_request.replace(
+                    "    types: [opened, synchronize, reopened]\n",
+                    '    "branches": [main]\n'
+                    "    types: [opened, synchronize, reopened]\n",
+                    1,
+                ),
+                "Unsupported YAML mapping key",
+            ),
+            (
+                "quoted path filter",
+                pull_request.replace(
+                    "    types: [opened, synchronize, reopened]\n",
+                    '    "paths": [src/**]\n'
+                    "    types: [opened, synchronize, reopened]\n",
+                    1,
+                ),
+                "Unsupported YAML mapping key",
+            ),
+            (
+                "quoted ignore filter",
+                pull_request.replace(
+                    "    types: [opened, synchronize, reopened]\n",
+                    '    "paths-ignore": [docs/**]\n'
+                    "    types: [opened, synchronize, reopened]\n",
+                    1,
+                ),
+                "Unsupported YAML mapping key",
+            ),
+            (
+                "quoted job dependency",
+                pull_request.replace(
+                    "  formatting:\n",
+                    '  formatting:\n    "needs": build-and-test\n',
+                    1,
+                ),
+                "Unsupported YAML mapping key",
+            ),
+            (
+                "quoted job permissions",
+                pull_request.replace(
+                    "  formatting:\n    runs-on: windows-latest\n",
+                    "  formatting:\n"
+                    '    "permissions":\n'
+                    "      contents: write\n"
+                    "    runs-on: windows-latest\n",
+                    1,
+                ),
+                "Unsupported YAML mapping key",
+            ),
+            (
+                "quoted top-level permissions",
+                pull_request
+                + '\n"permissions":\n'
+                "  contents: write\n",
+                "Unsupported YAML top-level mapping key",
+            ),
+            (
                 "missing event",
                 pull_request.replace(
                     "[opened, synchronize, reopened]",
@@ -126,6 +220,62 @@ class RepositoryWorkflowTests(unittest.TestCase):
                     1,
                 ),
                 "must not condition on draft state",
+            ),
+            (
+                "skipped build job",
+                pull_request.replace(
+                    "  build-and-test:\n    runs-on: windows-latest\n",
+                    "  build-and-test:\n"
+                    "    if: false\n"
+                    "    runs-on: windows-latest\n",
+                    1,
+                ),
+                "job contains unsupported key",
+            ),
+            (
+                "skipped formatting job",
+                pull_request.replace(
+                    "  formatting:\n    runs-on: windows-latest\n",
+                    "  formatting:\n"
+                    "    if: false\n"
+                    "    runs-on: windows-latest\n",
+                    1,
+                ),
+                "job contains unsupported key",
+            ),
+            (
+                "job environment override",
+                pull_request.replace(
+                    "  formatting:\n    runs-on: windows-latest\n",
+                    "  formatting:\n"
+                    "    env:\n"
+                    "      CI: true\n"
+                    "    runs-on: windows-latest\n",
+                    1,
+                ),
+                "job contains unsupported key",
+            ),
+            (
+                "job reusable workflow call",
+                pull_request.replace(
+                    "  formatting:\n    runs-on: windows-latest\n",
+                    "  formatting:\n"
+                    "    uses: actions/checkout@v7\n"
+                    "    runs-on: windows-latest\n",
+                    1,
+                ),
+                "job contains unsupported key",
+            ),
+            (
+                "unknown job key",
+                pull_request.replace(
+                    "  formatting:\n    runs-on: windows-latest\n",
+                    "  formatting:\n"
+                    "    timeout-minutes: 10\n"
+                    "    runs-on: windows-latest\n",
+                    1,
+                ),
+                "job contains unsupported key",
             ),
             (
                 "workflow write permission",
@@ -277,6 +427,113 @@ class RepositoryWorkflowTests(unittest.TestCase):
                 "build loses tests",
                 build.split("      - name: Test\n", 1)[0],
                 "validate steps must be exactly",
+            ),
+            (
+                "build loses release configuration",
+                build.replace(
+                    "dotnet build $env:SOLUTION --configuration Release "
+                    "--no-restore -p:DeployToGame=false",
+                    "dotnet build $env:SOLUTION --no-restore "
+                    "-p:DeployToGame=false",
+                    1,
+                ),
+                "Release build command",
+            ),
+            (
+                "build loses no-restore",
+                build.replace(
+                    "dotnet build $env:SOLUTION --configuration Release "
+                    "--no-restore -p:DeployToGame=false",
+                    "dotnet build $env:SOLUTION --configuration Release "
+                    "-p:DeployToGame=false",
+                    1,
+                ),
+                "Release build command",
+            ),
+            (
+                "build loses deployment disabling",
+                build.replace(
+                    "dotnet build $env:SOLUTION --configuration Release "
+                    "--no-restore -p:DeployToGame=false",
+                    "dotnet build $env:SOLUTION --configuration Release "
+                    "--no-restore",
+                    1,
+                ),
+                "Release build command",
+            ),
+            (
+                "test loses release configuration",
+                build.replace(
+                    "dotnet test $env:SOLUTION --configuration Release "
+                    "--no-build",
+                    "dotnet test $env:SOLUTION --no-build",
+                    1,
+                ),
+                "Release test command",
+            ),
+            (
+                "test loses no-build",
+                build.replace(
+                    "dotnet test $env:SOLUTION --configuration Release "
+                    "--no-build",
+                    "dotnet test $env:SOLUTION --configuration Release",
+                    1,
+                ),
+                "Release test command",
+            ),
+            (
+                "weakened crlf command",
+                build.replace(
+                    "run: ./scripts/check-crlf.ps1",
+                    "run: ./scripts/check-crlf.ps1 -Skip",
+                    1,
+                ),
+                "CRLF enforcement command",
+            ),
+            (
+                "whitespace loses no-restore",
+                build.replace(
+                    "dotnet format whitespace $env:SOLUTION --no-restore "
+                    "--verify-no-changes",
+                    "dotnet format whitespace $env:SOLUTION "
+                    "--verify-no-changes",
+                    1,
+                ),
+                "whitespace verification command",
+            ),
+            (
+                "style loses severity",
+                build.replace("--severity warn", "", 1),
+                "style verification command",
+            ),
+            (
+                "whitespace loses verify-no-changes",
+                build.replace(
+                    "--no-restore --verify-no-changes",
+                    "--no-restore",
+                    1,
+                ),
+                "whitespace verification command",
+            ),
+            (
+                "style loses no-restore",
+                build.replace(
+                    "dotnet format style $env:SOLUTION --no-restore "
+                    "--severity warn --verify-no-changes",
+                    "dotnet format style $env:SOLUTION "
+                    "--severity warn --verify-no-changes",
+                    1,
+                ),
+                "style verification command",
+            ),
+            (
+                "style loses verify-no-changes",
+                build.replace(
+                    "--severity warn --verify-no-changes",
+                    "--severity warn",
+                    1,
+                ),
+                "style verification command",
             ),
         )
         for name, build_text, expected_error in build_cases:

@@ -28,6 +28,24 @@ FORMATTING_STEPS = (
     "Restore",
     "Check formatting",
 )
+RELEASE_BUILD_COMMAND = (
+    "dotnet build $env:SOLUTION --configuration Release --no-restore "
+    "-p:DeployToGame=false"
+)
+RELEASE_TEST_COMMAND = "dotnet test $env:SOLUTION --configuration Release --no-build"
+CRLF_COMMAND = "./scripts/check-crlf.ps1"
+WHITESPACE_COMMAND = (
+    "dotnet format whitespace $env:SOLUTION --no-restore --verify-no-changes"
+)
+STYLE_COMMAND = (
+    "dotnet format style $env:SOLUTION --no-restore --severity warn "
+    "--verify-no-changes"
+)
+FORMATTING_COMMANDS = (
+    WHITESPACE_COMMAND,
+    "if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }",
+    STYLE_COMMAND,
+)
 
 
 def _strip_yaml_comments(workflow):
@@ -53,6 +71,17 @@ def _strip_yaml_comments(workflow):
     return "\n".join(cleaned)
 
 
+def _assert_supported_top_level_keys(workflow):
+    key_pattern = re.compile(r"^[A-Za-z0-9_-]+:(?:[ \t].*)?$")
+    for line in workflow.splitlines():
+        if not line.strip() or line[0].isspace():
+            continue
+        if not key_pattern.match(line):
+            raise AssertionError(
+                f"Unsupported YAML top-level mapping key: {line.strip()}"
+            )
+
+
 def _top_level_block(workflow, key):
     blocks = re.findall(
         rf"(?ms)^{re.escape(key)}:[ \t]*(?:#[^\r\n]*)?\r?\n"
@@ -75,12 +104,24 @@ def _top_level_scalar(workflow, key):
 
 
 def _mapping_blocks(block, indent):
-    matches = list(
-        re.finditer(
-            rf"(?m)^ {{{indent}}}([A-Za-z0-9_-]+):[ \t]*(.*)$",
-            block,
-        )
+    key_pattern = re.compile(
+        rf"^ {{{indent}}}([A-Za-z0-9_-]+):[ \t]*(.*)$",
+        re.MULTILINE,
     )
+    for line in block.splitlines():
+        if not line.strip():
+            continue
+        leading_spaces = len(line) - len(line.lstrip(" "))
+        if leading_spaces < indent:
+            raise AssertionError(
+                f"Malformed YAML mapping block at indent {indent}: {line.strip()}"
+            )
+        if leading_spaces == indent and not key_pattern.match(line):
+            raise AssertionError(
+                f"Unsupported YAML mapping key at indent {indent}: {line.strip()}"
+            )
+
+    matches = list(key_pattern.finditer(block))
     result = {}
     for index, match in enumerate(matches):
         name = match.group(1)
@@ -126,16 +167,34 @@ def _assert_read_only_permissions(workflow):
         raise AssertionError("Workflow permissions must be contents: read.")
 
 
-def _assert_job_permissions(job_body):
+def _assert_job_shape(job_body, job_name):
     job_values = _mapping_blocks(job_body, 4)
+    unexpected = set(job_values) - {"runs-on", "steps", "permissions"}
+    if unexpected:
+        names = ", ".join(sorted(unexpected))
+        raise AssertionError(f"{job_name} job contains unsupported key(s): {names}.")
+    missing = {"runs-on", "steps"} - set(job_values)
+    if missing:
+        names = ", ".join(sorted(missing))
+        raise AssertionError(f"{job_name} job is missing required key(s): {names}.")
+    runs_inline, runs_body = job_values["runs-on"]
+    if runs_inline != "windows-latest" or runs_body.strip():
+        raise AssertionError(f"{job_name} must run on windows-latest.")
+    steps_inline, steps_body = job_values["steps"]
+    if steps_inline or not steps_body.strip():
+        raise AssertionError(f"{job_name} must declare its steps as a YAML sequence.")
     if "permissions" not in job_values:
-        return
+        return job_values
     inline_value, body = job_values["permissions"]
     if inline_value:
         raise AssertionError("Job permissions must be a YAML mapping.")
     values = _mapping_blocks(body, 6)
-    if not values or any(value != ("read", "") for value in values.values()):
+    if not values or any(
+        inline != "read" or nested_body.strip()
+        for inline, nested_body in values.values()
+    ):
         raise AssertionError("Job permissions must be read-only.")
+    return job_values
 
 
 def _assert_allowed_actions(workflow):
@@ -192,8 +251,8 @@ def _job_step_bodies(job_body):
     return result
 
 
-def _assert_steps(job_body, expected_steps, job_name):
-    steps = _job_step_bodies(job_body)
+def _assert_steps(job_values, expected_steps, job_name):
+    steps = _job_step_bodies(job_values["steps"][1])
     if tuple(steps) != expected_steps:
         raise AssertionError(
             f"{job_name} steps must be exactly {expected_steps!r}; "
@@ -220,7 +279,76 @@ def _assert_common_step_commands(steps, job_name):
         raise AssertionError(f"{job_name} must restore the generated solution.")
 
 
+def _run_lines(step_body, label):
+    match = re.search(r"(?m)^        run:[ \t]*(.*)$", step_body)
+    if not match:
+        raise AssertionError(f"{label} must declare a run command.")
+    inline_value = match.group(1).strip()
+    if inline_value != "|":
+        if not inline_value:
+            raise AssertionError(f"{label} must declare a run command.")
+        return (inline_value,)
+
+    commands = []
+    for line in step_body[match.end() :].splitlines():
+        if not line.strip():
+            continue
+        if not line.startswith("          "):
+            raise AssertionError(f"{label} contains a malformed command block.")
+        commands.append(line[10:])
+    if not commands:
+        raise AssertionError(f"{label} must declare a run command.")
+    return tuple(commands)
+
+
+def _assert_run_commands(step_body, expected, job_name, label):
+    commands = _run_lines(step_body, f"{job_name} {label}")
+    if commands != expected:
+        raise AssertionError(f"{job_name} must contain the exact {label}.")
+
+
+def _assert_release_build_commands(steps, job_name):
+    _assert_run_commands(
+        steps["Build"],
+        (RELEASE_BUILD_COMMAND,),
+        job_name,
+        "Release build command",
+    )
+    _assert_run_commands(
+        steps["Test"],
+        (RELEASE_TEST_COMMAND,),
+        job_name,
+        "Release test command",
+    )
+
+
+def _assert_formatting_commands(steps, job_name):
+    _assert_run_commands(
+        steps["Enforce CRLF for tracked C# files"],
+        (CRLF_COMMAND,),
+        job_name,
+        "CRLF enforcement command",
+    )
+    commands = _run_lines(
+        steps["Check formatting"],
+        f"{job_name} whitespace and style verification",
+    )
+    if WHITESPACE_COMMAND not in commands:
+        raise AssertionError(
+            f"{job_name} must contain the exact whitespace verification command."
+        )
+    if STYLE_COMMAND not in commands:
+        raise AssertionError(
+            f"{job_name} must contain the exact style verification command."
+        )
+    if commands != FORMATTING_COMMANDS:
+        raise AssertionError(
+            f"{job_name} must contain the exact formatting command sequence."
+        )
+
+
 def _assert_pull_request_workflow(workflow):
+    _assert_supported_top_level_keys(workflow)
     if _top_level_scalar(workflow, "name") != "Validate Pull Request":
         raise AssertionError(
             "Generated pull-request workflow must be named Validate Pull Request."
@@ -256,51 +384,25 @@ def _assert_pull_request_workflow(workflow):
             "Validate Pull Request must contain exactly build-and-test and formatting."
         )
 
+    job_values = {}
     for job_name in jobs:
-        job_body = jobs[job_name][1]
-        if "runs-on: windows-latest" not in job_body:
-            raise AssertionError(f"{job_name} must run on windows-latest.")
-        _assert_job_permissions(job_body)
+        job_values[job_name] = _assert_job_shape(jobs[job_name][1], job_name)
 
     build_steps = _assert_steps(
-        jobs["build-and-test"][1], BUILD_AND_TEST_STEPS, "build-and-test"
+        job_values["build-and-test"], BUILD_AND_TEST_STEPS, "build-and-test"
     )
     _assert_common_step_commands(build_steps, "build-and-test")
-    build = build_steps["Build"]
-    for marker in (
-        "dotnet build $env:SOLUTION",
-        "--configuration Release",
-        "--no-restore",
-        "-p:DeployToGame=false",
-    ):
-        if marker not in build:
-            raise AssertionError("build-and-test must use the Release build contract.")
-    test = build_steps["Test"]
-    if (
-        "dotnet test $env:SOLUTION" not in test
-        or "--configuration Release" not in test
-        or "--no-build" not in test
-    ):
-        raise AssertionError("build-and-test must run the Automated Test Project.")
+    _assert_release_build_commands(build_steps, "build-and-test")
 
     formatting_steps = _assert_steps(
-        jobs["formatting"][1], FORMATTING_STEPS, "formatting"
+        job_values["formatting"], FORMATTING_STEPS, "formatting"
     )
     _assert_common_step_commands(formatting_steps, "formatting")
-    crlf_step = formatting_steps["Enforce CRLF for tracked C# files"]
-    if "./scripts/check-crlf.ps1" not in crlf_step:
-        raise AssertionError("formatting must enforce CRLF for tracked C# files.")
-    formatting = formatting_steps["Check formatting"]
-    for marker in (
-        "dotnet format whitespace $env:SOLUTION --no-restore --verify-no-changes",
-        "dotnet format style $env:SOLUTION --no-restore --severity warn "
-        "--verify-no-changes",
-    ):
-        if marker not in formatting:
-            raise AssertionError("formatting must verify whitespace and style.")
+    _assert_formatting_commands(formatting_steps, "formatting")
 
 
 def _assert_build_workflow(workflow):
+    _assert_supported_top_level_keys(workflow)
     if _top_level_scalar(workflow, "name") != "Build":
         raise AssertionError("Generated push workflow must be named Build.")
     _assert_read_only_permissions(workflow)
@@ -324,8 +426,9 @@ def _assert_build_workflow(workflow):
     jobs = _mapping_blocks(_top_level_block(workflow, "jobs"), 2)
     if set(jobs) != {"validate"}:
         raise AssertionError("Build must retain its single validate job.")
+    validate_job = _assert_job_shape(jobs["validate"][1], "validate")
     steps = _assert_steps(
-        jobs["validate"][1],
+        validate_job,
         (
             "Checkout Repository",
             "Setup .NET",
@@ -338,16 +441,9 @@ def _assert_build_workflow(workflow):
         ),
         "validate",
     )
-    if "dotnet build $env:SOLUTION" not in steps["Build"]:
-        raise AssertionError("Build lost its Release build.")
-    if "-p:DeployToGame=false" not in steps["Build"]:
-        raise AssertionError("Build must disable game deployment.")
-    if "dotnet test $env:SOLUTION" not in steps["Test"]:
-        raise AssertionError("Build lost its test execution.")
-    if "./scripts/check-crlf.ps1" not in steps["Enforce CRLF for tracked C# files"]:
-        raise AssertionError("Build lost CRLF enforcement.")
-    if "dotnet format whitespace" not in steps["Check formatting"]:
-        raise AssertionError("Build lost formatting verification.")
+    _assert_common_step_commands(steps, "validate")
+    _assert_release_build_commands(steps, "validate")
+    _assert_formatting_commands(steps, "validate")
 
 
 def assert_generated_ci_contract(workflow_dir):
