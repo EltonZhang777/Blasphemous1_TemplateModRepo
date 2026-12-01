@@ -20,6 +20,7 @@ from unittest import mock
 
 from path_safety import disposable_dotnet_test
 from workflow_contract import (
+    assert_generated_ci_contract,
     assert_nuget_release_guards,
     assert_supported_workflow_actions,
     workflow_step,
@@ -1214,6 +1215,16 @@ class WrapperTests(unittest.TestCase):
             verification_mod_project_exists=None,
         )
 
+    def test_overlay_inventory_includes_generated_ci_contract(self):
+        wrapper = load_wrapper_module()
+        for relative in (
+            ".github/workflows/build.yml",
+            ".github/workflows/validate-pr.yml",
+        ):
+            with self.subTest(relative=relative):
+                self.assertIn(relative, wrapper.OVERLAY_FILES)
+                self.assertTrue((wrapper.OVERLAY_ROOT / relative).is_file())
+
     def test_overlay_agent_guidance_is_self_contained(self):
         self.assert_generated_agent_guidance(
             REPO_ROOT / "TemplateRepo",
@@ -1287,21 +1298,39 @@ class WrapperTests(unittest.TestCase):
         self.assertTrue((output / "dotnet_format.bat").is_file())
         self.assertTrue((output / ".config" / "wt.toml").is_file())
         workflow_dir = output / ".github" / "workflows"
+        validate_pr_workflow = workflow_dir / "validate-pr.yml"
         self.assertTrue((workflow_dir / "build.yml").is_file())
         self.assertTrue((workflow_dir / "release.yml").is_file())
         self.assertTrue((workflow_dir / "discord.yml").is_file())
+        self.assertTrue(validate_pr_workflow.is_file())
+        self.assertEqual(
+            {path.name for path in workflow_dir.iterdir() if path.is_file()},
+            {
+                "build.yml",
+                "discord.yml",
+                "release.yml",
+                "validate-pr.yml",
+            },
+        )
         self.assertEqual(
             assert_supported_workflow_actions(output),
             (
                 workflow_dir / "build.yml",
                 workflow_dir / "discord.yml",
                 workflow_dir / "release.yml",
+                validate_pr_workflow,
             ),
+        )
+        assert_generated_ci_contract(workflow_dir)
+        wrapper = load_wrapper_module()
+        self.assertIn(
+            ".github/workflows/validate-pr.yml",
+            wrapper.OVERLAY_FILES,
         )
         self.assertTrue((output / "scripts" / "check-crlf.ps1").is_file())
 
         build_workflow = (workflow_dir / "build.yml").read_text(encoding="utf-8")
-        self.assertIn("pull_request:", build_workflow)
+        self.assertNotIn("pull_request:", build_workflow)
         self.assertIn("branches: [main]", build_workflow)
         self.assertIn("contents: read", build_workflow)
         self.assertNotIn("contents: write", build_workflow)

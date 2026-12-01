@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from workflow_contract import (
+    assert_generated_ci_contract,
     assert_nuget_release_guards,
     assert_supported_workflow_actions,
     assert_validation_trigger_contract,
@@ -40,12 +41,255 @@ class RepositoryWorkflowTests(unittest.TestCase):
                 "TemplateRepo/.github/workflows/build.yml",
                 "TemplateRepo/.github/workflows/discord.yml",
                 "TemplateRepo/.github/workflows/release.yml",
+                "TemplateRepo/.github/workflows/validate-pr.yml",
             },
         )
 
     def test_validation_workflow_trigger_contract(self):
         workflow = VALIDATE_WORKFLOW.read_text(encoding="utf-8")
         assert_validation_trigger_contract(workflow)
+
+    def test_generated_ci_contract(self):
+        assert_generated_ci_contract(
+            REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
+        )
+
+    def test_generated_ci_contract_rejects_unsafe_variants(self):
+        workflow_dir = REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
+        build = (workflow_dir / "build.yml").read_text(encoding="utf-8")
+        pull_request = (workflow_dir / "validate-pr.yml").read_text(
+            encoding="utf-8"
+        )
+        invalid_cases = (
+            (
+                "unexpected display name",
+                pull_request.replace(
+                    "name: Validate Pull Request",
+                    "name: Validate",
+                    1,
+                ),
+                "must be named Validate Pull Request",
+            ),
+            (
+                "privileged event",
+                pull_request.replace(
+                    "  pull_request:\n", "  pull_request_target:\n", 1
+                ),
+                "privileged pull-request event",
+            ),
+            (
+                "branch filter",
+                pull_request.replace(
+                    "    types: [opened, synchronize, reopened]\n",
+                    "    branches: [main]\n"
+                    "    types: [opened, synchronize, reopened]\n",
+                    1,
+                ),
+                "only explicit event types",
+            ),
+            (
+                "path filter",
+                pull_request.replace(
+                    "    types: [opened, synchronize, reopened]\n",
+                    "    paths: [src/**]\n"
+                    "    types: [opened, synchronize, reopened]\n",
+                    1,
+                ),
+                "only explicit event types",
+            ),
+            (
+                "ignore filter",
+                pull_request.replace(
+                    "    types: [opened, synchronize, reopened]\n",
+                    "    paths-ignore: [docs/**]\n"
+                    "    types: [opened, synchronize, reopened]\n",
+                    1,
+                ),
+                "only explicit event types",
+            ),
+            (
+                "missing event",
+                pull_request.replace(
+                    "[opened, synchronize, reopened]",
+                    "[opened, synchronize]",
+                    1,
+                ),
+                "opened, synchronize, and reopened",
+            ),
+            (
+                "draft exclusion",
+                pull_request.replace(
+                    "  build-and-test:\n    runs-on: windows-latest\n",
+                    "  build-and-test:\n"
+                    "    if: ${{ !github.event.pull_request.draft }}\n"
+                    "    runs-on: windows-latest\n",
+                    1,
+                ),
+                "must not condition on draft state",
+            ),
+            (
+                "workflow write permission",
+                pull_request.replace(
+                    "  contents: read\n", "  contents: write\n", 1
+                ),
+                "permissions",
+            ),
+            (
+                "job write permission",
+                pull_request.replace(
+                    "  formatting:\n    runs-on: windows-latest\n",
+                    "  formatting:\n"
+                    "    permissions:\n"
+                    "      contents: write\n"
+                    "    runs-on: windows-latest\n",
+                    1,
+                ),
+                "Job permissions must be read-only",
+            ),
+            (
+                "secret reference",
+                pull_request.replace(
+                    "run: dotnet test $env:SOLUTION --configuration Release "
+                    "--no-build",
+                    "run: echo ${{ secrets.TOKEN }}",
+                    1,
+                ),
+                "must not reference secrets",
+            ),
+            (
+                "deployment enabling",
+                pull_request.replace(
+                    "-p:DeployToGame=false", "-p:DeployToGame=true", 1
+                ),
+                "must disable game deployment",
+            ),
+            (
+                "cross-workflow dependency",
+                pull_request.replace(
+                    "  pull_request:\n", "  workflow_run:\n", 1
+                ),
+                "cross-workflow dependency",
+            ),
+            (
+                "artifact download",
+                pull_request.replace(
+                    "      - name: Test\n",
+                    "      - uses: actions/download-artifact@v4\n"
+                    "        with:\n"
+                    "          name: generated\n"
+                    "      - name: Test\n",
+                    1,
+                ),
+                "artifact download",
+            ),
+            (
+                "artifact upload",
+                pull_request.replace(
+                    "      - name: Test\n",
+                    "      - uses: actions/upload-artifact@v4\n"
+                    "        with:\n"
+                    "          name: generated\n"
+                    "          path: publish\n"
+                    "      - name: Test\n",
+                    1,
+                ),
+                "artifact upload",
+            ),
+            (
+                "publishing operation",
+                pull_request.replace(
+                    "run: dotnet test $env:SOLUTION --configuration Release "
+                    "--no-build",
+                    "run: gh release create validation",
+                    1,
+                ),
+                "release operation",
+            ),
+            (
+                "single job",
+                pull_request.split("\n  formatting:\n", 1)[0],
+                "exactly build-and-test and formatting",
+            ),
+            (
+                "needs relationship",
+                pull_request.replace(
+                    "  formatting:\n",
+                    "  formatting:\n    needs: build-and-test\n",
+                    1,
+                ),
+                "jobs must remain independent",
+            ),
+            (
+                "step in wrong job",
+                pull_request.replace(
+                    "  formatting:\n    runs-on: windows-latest\n    steps:\n",
+                    "  formatting:\n"
+                    "    runs-on: windows-latest\n"
+                    "    steps:\n"
+                    "      - name: Test\n"
+                    "        run: dotnet test $env:SOLUTION --configuration Release "
+                    "--no-build\n",
+                    1,
+                ),
+                "formatting steps must be exactly",
+            ),
+            (
+                "unnamed step in wrong job",
+                pull_request.replace(
+                    "  formatting:\n    runs-on: windows-latest\n    steps:\n",
+                    "  formatting:\n"
+                    "    runs-on: windows-latest\n"
+                    "    steps:\n"
+                    "      - run: dotnet test $env:SOLUTION --configuration "
+                    "Release --no-build\n",
+                    1,
+                ),
+                "Workflow steps must be named",
+            ),
+        )
+
+        for name, pull_request_text, expected_error in invalid_cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                case_dir = Path(directory)
+                (case_dir / "build.yml").write_text(
+                    build, encoding="utf-8"
+                )
+                (case_dir / "validate-pr.yml").write_text(
+                    pull_request_text, encoding="utf-8"
+                )
+                with self.assertRaisesRegex(AssertionError, expected_error):
+                    assert_generated_ci_contract(case_dir)
+
+        build_cases = (
+            (
+                "build pull request trigger",
+                build.replace(
+                    "on:\n  push:\n",
+                    "on:\n"
+                    "  pull_request:\n"
+                    "    branches: [main]\n"
+                    "  push:\n",
+                    1,
+                ),
+                "one main-only push trigger",
+            ),
+            (
+                "build loses tests",
+                build.split("      - name: Test\n", 1)[0],
+                "validate steps must be exactly",
+            ),
+        )
+        for name, build_text, expected_error in build_cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                case_dir = Path(directory)
+                (case_dir / "build.yml").write_text(
+                    build_text, encoding="utf-8"
+                )
+                (case_dir / "validate-pr.yml").write_text(
+                    pull_request, encoding="utf-8"
+                )
+                with self.assertRaisesRegex(AssertionError, expected_error):
+                    assert_generated_ci_contract(case_dir)
 
     def test_validation_workflow_trigger_contract_rejects_bad_branches(self):
         workflow = (
