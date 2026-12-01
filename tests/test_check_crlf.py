@@ -81,42 +81,40 @@ class CheckCrlfTests(unittest.TestCase):
             "mixed": b"class MixedSource\r\n{\r\n    int value = 1;\n}\r\n",
         }
         for name, content in cases.items():
-            with (
-                self.subTest(name=name),
-                tempfile.TemporaryDirectory(prefix="blas1-crlf-") as directory,
-            ):
-                root = Path(directory)
-                self.initialize_repository(root)
-                valid_path = self.track_source(
-                    root,
-                    "ValidSource.cs",
-                    CRLF_SOURCE,
-                )
-                source_name = f"无效_{name}.cs"
-                source_path = self.track_source(root, source_name, content)
-                expected_bytes = {
-                    valid_path.name: CRLF_SOURCE,
-                    source_path.name: content,
-                }
+            with self.subTest(name=name):
+                with tempfile.TemporaryDirectory(prefix="blas1-crlf-") as directory:
+                    root = Path(directory)
+                    self.initialize_repository(root)
+                    valid_path = self.track_source(
+                        root,
+                        "ValidSource.cs",
+                        CRLF_SOURCE,
+                    )
+                    source_name = f"无效_{name}.cs"
+                    source_path = self.track_source(root, source_name, content)
+                    expected_bytes = {
+                        valid_path.name: CRLF_SOURCE,
+                        source_path.name: content,
+                    }
 
-                rejected = self.run_checker(root)
+                    rejected = self.run_checker(root)
 
-                self.assertEqual(
-                    rejected.returncode,
-                    1,
-                    rejected.stdout + rejected.stderr,
-                )
-                self.assertIn(
-                    source_path.name,
-                    rejected.stdout + rejected.stderr,
-                )
-                self.assertEqual(
-                    {
-                        path.name: path.read_bytes()
-                        for path in root.glob("*.cs")
-                    },
-                    expected_bytes,
-                )
+                    self.assertEqual(
+                        rejected.returncode,
+                        1,
+                        rejected.stdout + rejected.stderr,
+                    )
+                    self.assertIn(
+                        source_path.name,
+                        rejected.stdout + rejected.stderr,
+                    )
+                    self.assertEqual(
+                        {
+                            path.name: path.read_bytes()
+                            for path in root.glob("*.cs")
+                        },
+                        expected_bytes,
+                    )
 
 
 if __name__ == "__main__":
