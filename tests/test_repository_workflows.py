@@ -798,10 +798,55 @@ class RepositoryWorkflowTests(unittest.TestCase):
                 ),
                 "Workflow steps must be named",
             ),
+            (
+                "block-form unnamed step before checkout",
+                pull_request.replace(
+                    "      - name: Checkout Repository\n",
+                    "      -\n"
+                    "        name: Injected\n"
+                    "        run: Write-Host injected\n"
+                    "      - name: Checkout Repository\n",
+                    1,
+                ),
+                "Workflow steps must be named",
+            ),
+            (
+                "empty-name step before checkout",
+                pull_request.replace(
+                    "      - name: Checkout Repository\n",
+                    "      - name:\n"
+                    "        run: Write-Host injected\n"
+                    "      - name: Checkout Repository\n",
+                    1,
+                ),
+                "Workflow steps must be named",
+            ),
+            (
+                "whitespace-name step before checkout",
+                pull_request.replace(
+                    "      - name: Checkout Repository\n",
+                    "      - name:   \n"
+                    "        run: Write-Host injected\n"
+                    "      - name: Checkout Repository\n",
+                    1,
+                ),
+                "Workflow steps must be named",
+            ),
+            (
+                "content outside a named step",
+                pull_request.replace(
+                    "      - name: Checkout Repository\n",
+                    "      injected: true\n"
+                    "      - name: Checkout Repository\n",
+                    1,
+                ),
+                "Workflow steps contain content outside a named step",
+            ),
         )
 
         for name, pull_request_text, expected_error in invalid_cases:
             with self.subTest(case=name), tempfile.TemporaryDirectory() as directory:
+                self.assertNotEqual(pull_request_text, pull_request, name)
                 case_dir = Path(directory)
                 (case_dir / "build.yml").write_text(
                     build, encoding="utf-8"

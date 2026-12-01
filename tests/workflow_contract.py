@@ -317,21 +317,36 @@ def _assert_no_forbidden_workflow_features(workflow):
 
 
 def _job_step_bodies(job_body):
-    step_starts = list(re.finditer(r"(?m)^      - ", job_body))
-    if any(
-        match.end() != match.start() + 8
-        or not job_body.startswith("name:", match.end())
-        for match in step_starts
-    ):
+    step_pattern = re.compile(r"(?m)^      -(?:[ \t]|$)")
+    step_starts = list(step_pattern.finditer(job_body))
+    if not step_starts:
         raise AssertionError("Workflow steps must be named.")
-    matches = list(re.finditer(r"(?m)^      - name: (.+)$", job_body))
+    prefix = job_body[: step_starts[0].start()]
+    if any(
+        line.strip() and not line.lstrip().startswith("#")
+        for line in prefix.splitlines()
+    ):
+        raise AssertionError(
+            "Workflow steps contain content outside a named step."
+        )
+
+    first_line_pattern = re.compile(r"^      - name:[ \t]*(.*?)[ \t]*$")
     result = {}
-    for index, match in enumerate(matches):
-        name = match.group(1).strip()
+    for index, match in enumerate(step_starts):
+        end = (
+            step_starts[index + 1].start()
+            if index + 1 < len(step_starts)
+            else len(job_body)
+        )
+        item = job_body[match.start() : end]
+        first_line, separator, body = item.partition("\n")
+        name_match = first_line_pattern.fullmatch(first_line)
+        if not name_match or not name_match.group(1).strip():
+            raise AssertionError("Workflow steps must be named.")
+        name = name_match.group(1).strip()
         if name in result:
             raise AssertionError(f"Duplicate workflow step: {name}")
-        end = matches[index + 1].start() if index + 1 < len(matches) else len(job_body)
-        result[name] = job_body[match.end() : end]
+        result[name] = body if separator else ""
     return result
 
 
