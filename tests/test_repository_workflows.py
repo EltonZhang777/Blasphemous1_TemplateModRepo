@@ -54,41 +54,31 @@ class RepositoryWorkflowTests(unittest.TestCase):
             REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
         )
 
-    def test_generated_ci_contract_accepts_read_only_job_permissions(self):
+    def test_generated_ci_contract_accepts_explicit_contents_read_job_permissions(
+        self,
+    ):
         workflow_dir = REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
         build = (workflow_dir / "build.yml").read_text(encoding="utf-8")
         pull_request = (workflow_dir / "validate-pr.yml").read_text(
             encoding="utf-8"
         )
-        placements = {
-            "contents before runs-on": pull_request.replace(
-                "  formatting:\n    runs-on: windows-latest\n",
-                "  formatting:\n"
-                "    permissions:\n"
-                "      contents: read\n"
-                "    runs-on: windows-latest\n",
-                1,
-            ),
-            "actions after steps": (
-                pull_request.rstrip()
-                + "\n\n"
-                + "    permissions:\n"
-                + "      actions: read\n"
-            ),
-        }
+        mutated_pull_request = pull_request.replace(
+            "  formatting:\n    runs-on: windows-latest\n",
+            "  formatting:\n"
+            "    permissions:\n"
+            "      contents: read\n"
+            "    runs-on: windows-latest\n",
+            1,
+        )
 
-        for name, mutated_pull_request in placements.items():
-            with (
-                self.subTest(permissions=name),
-                tempfile.TemporaryDirectory() as directory,
-            ):
-                self.assertNotEqual(mutated_pull_request, pull_request)
-                case_dir = Path(directory)
-                (case_dir / "build.yml").write_text(build, encoding="utf-8")
-                (case_dir / "validate-pr.yml").write_text(
-                    mutated_pull_request, encoding="utf-8"
-                )
-                assert_generated_ci_contract(case_dir)
+        self.assertNotEqual(mutated_pull_request, pull_request)
+        with tempfile.TemporaryDirectory() as directory:
+            case_dir = Path(directory)
+            (case_dir / "build.yml").write_text(build, encoding="utf-8")
+            (case_dir / "validate-pr.yml").write_text(
+                mutated_pull_request, encoding="utf-8"
+            )
+            assert_generated_ci_contract(case_dir)
 
     def test_generated_ci_contract_rejects_step_mapping_bypasses(self):
         workflow_dir = REPO_ROOT / "TemplateRepo" / ".github" / "workflows"
@@ -685,7 +675,28 @@ class RepositoryWorkflowTests(unittest.TestCase):
                     "    runs-on: windows-latest\n",
                     1,
                 ),
-                "Job permissions must be read-only",
+                "Job permissions must grant exactly contents: read",
+            ),
+            (
+                "job actions read permission",
+                pull_request.rstrip()
+                + "\n\n"
+                + "    permissions:\n"
+                + "      actions: read\n",
+                "Job permissions must grant exactly contents: read",
+            ),
+            (
+                "job additional read permission",
+                pull_request.replace(
+                    "  formatting:\n    runs-on: windows-latest\n",
+                    "  formatting:\n"
+                    "    permissions:\n"
+                    "      contents: read\n"
+                    "      packages: read\n"
+                    "    runs-on: windows-latest\n",
+                    1,
+                ),
+                "Job permissions must grant exactly contents: read",
             ),
             (
                 "secret reference",

@@ -272,11 +272,11 @@ def _assert_job_shape(job_body, job_name):
     if inline_value:
         raise AssertionError("Job permissions must be a YAML mapping.")
     values = _mapping_blocks(body, 6)
-    if not values or any(
-        inline != "read" or nested_body.strip()
-        for inline, nested_body in values.values()
-    ):
-        raise AssertionError("Job permissions must be read-only.")
+    if set(values) != {"contents"}:
+        raise AssertionError("Job permissions must grant exactly contents: read.")
+    contents_inline, contents_body = values["contents"]
+    if contents_inline != "read" or contents_body.strip():
+        raise AssertionError("Job permissions must grant exactly contents: read.")
     return job_values
 
 
