@@ -544,6 +544,7 @@ class WrapperTests(unittest.TestCase):
             "builds in Release",
             "formatting verification",
             "[Build workflow](.github/workflows/build.yml)",
+            "[Validate Pull Request workflow](.github/workflows/validate-pr.yml)",
             "[Release workflow](.github/workflows/release.yml)",
             "CRLF",
             "NuGet",
@@ -563,6 +564,35 @@ class WrapperTests(unittest.TestCase):
                     f"{context}: generated README required fact is missing: "
                     f"{value}",
                 )
+
+        ci_section = text.split("## CI and releases", 1)[1]
+        for value in (
+            "every pull-request target branch",
+            "opened, `synchronize`, and `reopened`",
+            "including draft pull requests",
+            "`build-and-test` job",
+            "`formatting` job",
+            "independent",
+            "read-only",
+            "no branch, path, or ignore filters",
+            "-p:DeployToGame=false",
+            "pushes to `main`",
+        ):
+            with self.subTest(
+                context=context,
+                contract="generated-readme-ci-fact",
+                marker=value,
+            ):
+                self.assertIn(
+                    value,
+                    ci_section,
+                    f"{context}: generated README CI fact is missing: {value}",
+                )
+        self.assertNotIn(
+            "pull requests targeting `main`",
+            ci_section,
+            f"{context}: generated README restored main-only PR validation",
+        )
 
         forbidden = (
             "Official Template Baseline",

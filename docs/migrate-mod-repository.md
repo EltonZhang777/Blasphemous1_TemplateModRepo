@@ -335,6 +335,19 @@ The representative repository can use a different workflow shape from the genera
 
 This phase is inventory only. Do not edit workflow or release files here. The separate [Apply Approved CI and Release Differences](#apply-approved-ci-and-release-differences) phase follows local verification and optional in-game smoke. The generated Windows .NET 10 workflows are a target contract only after the required local gates pass.
 
+### Generated Pull-Request Validation
+
+For generated pull-request validation, semantic equivalence is the acceptance target, not file identity. An existing workflow is equivalent only when it preserves all of these invariants:
+
+- It runs for every pull-request target branch on opened, `synchronize`, and `reopened`, including draft pull requests, with no branch, path, or ignore filters.
+- It uses the ordinary `pull_request` event, not `pull_request_target`, and has read-only permissions with no secrets, publishing, deployment, `workflow_run`, or artifact dependencies.
+- Its `build-and-test` coverage restores, builds in Release with game deployment explicitly disabled, runs the Automated Test Project, and retains the existing Mod Package target.
+- Its `formatting` coverage is independent and read-only: it enforces CRLF, restores, and verifies whitespace and style without changing files.
+
+Existing additional safe checks and jobs may remain when they do not weaken these invariants. Reject any difference that removes required validation, narrows the target or event set, excludes drafts, creates a required job dependency, broadens permissions or secrets, or enables publishing, deployment, artifacts, or cross-workflow coupling.
+
+Branch protection and required-check governance are not part of semantic equivalence; this migration does not change either one automatically.
+
 ## Verify and Record Migration Evidence
 
 Record the inventory paths, deployment-target inspection, command outputs, package entries, and any `NOT RUN` or `UNVERIFIED` state as migration evidence. Record the paths used by the local gates:
@@ -499,6 +512,8 @@ If it is run, record the Blasphemous version, Mod build version, prerequisites, 
 ## Apply Approved CI and Release Differences
 
 Begin this phase only after the required local gates in [Verify and Record Migration Evidence](#verify-and-record-migration-evidence) pass and the optional smoke result is recorded. Inventory is not approval. Get explicit user approval for each proposed workflow or release difference, then apply only the differences the user approved. Preserve all other workflow, release, and deployment behavior.
+
+Use semantic equivalence, not file identity, as the acceptance test for generated pull-request validation. Preserve additional safe checks and jobs when they do not weaken the required all-target, draft-inclusive, read-only, independent validation contract. A same-name conflict with an existing workflow requires a proposed merge for explicit user approval; never overwrite the existing workflow silently. Do not change branch protection or required-check governance as part of applying CI differences.
 
 If an approved change affects local behavior, rerun the affected gates immediately. After the final approved workflow or release change is committed, confirm a clean working tree and rerun the complete required local gate set. Keep the resulting evidence outside the repository and record the exact 40-character final HEAD. Bind the local results and any applicable hosted-CI result to that same HEAD.
 

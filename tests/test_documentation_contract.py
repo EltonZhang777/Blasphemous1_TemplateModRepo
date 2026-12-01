@@ -7,8 +7,15 @@ from test_mod_test_template import assert_markdown_contract
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+ADR_0002 = REPO_ROOT / "docs" / "adr" / "0002-mod-ci-and-release-baseline.md"
 ADR_0004 = REPO_ROOT / "docs" / "adr" / "0004-isolate-template-tests-from-user-path.md"
 ADR_0007 = REPO_ROOT / "docs" / "adr" / "0007-use-disposable-spec-ci-lanes.md"
+ADR_0008 = (
+    REPO_ROOT
+    / "docs"
+    / "adr"
+    / "0008-validate-generated-pull-requests-on-every-target-branch.md"
+)
 GLOSSARY = REPO_ROOT / "GLOSSARY.md"
 ROOT_AGENTS = REPO_ROOT / "AGENTS.md"
 PATH_SAFETY = REPO_ROOT / "tests" / "path_safety.py"
@@ -168,6 +175,27 @@ class DocumentationContractTests(unittest.TestCase):
             context="Meta-Repository Documentation",
             owner_root=REPO_ROOT,
             sources=(ADR_0004, ADR_0007, GLOSSARY),
+        )
+
+    def test_generated_pr_validation_adr_and_local_amendment_resolve(self):
+        self.assertTrue(
+            ADR_0008.is_file(),
+            "Meta-Repository Documentation: ADR-0008 does not exist",
+        )
+        amendment = (
+            "Locally amended by [ADR-0008]"
+            "(0008-validate-generated-pull-requests-on-every-target-branch.md)"
+        )
+        self.assertIn(
+            amendment,
+            ADR_0002.read_text(encoding="utf-8"),
+            "ADR-0002 must locally amend only its main-only pull-request statement",
+        )
+        assert_markdown_contract(
+            self,
+            context="Meta-Repository Documentation",
+            owner_root=REPO_ROOT,
+            sources=(ADR_0002, ADR_0008),
         )
 
     def test_path_safety_artifact_pointer_resolves(self):

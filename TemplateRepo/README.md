@@ -83,9 +83,11 @@ No Verification Mod directory is expected when that project file is absent.
 
 ## CI and releases
 
-Validation is defined by the local [Build workflow](.github/workflows/build.yml), and tag handling is defined by the [Release workflow](.github/workflows/release.yml).
+Pull-request validation is defined by the local [Validate Pull Request workflow](.github/workflows/validate-pr.yml). Push validation for `main` is defined by the [Build workflow](.github/workflows/build.yml), and tag handling is defined by the [Release workflow](.github/workflows/release.yml).
 
-Validation runs on Windows with .NET 10 for pull requests targeting `main` and pushes to `main`. It restores the solution, builds in Release with game deployment disabled, runs tests, performs the read-only formatting verification above, and enforces CRLF line endings for tracked C# files.
+The pull-request workflow runs on Windows with .NET 10 for every pull-request target branch on opened, `synchronize`, and `reopened`, including draft pull requests. It has no branch, path, or ignore filters and uses read-only repository permissions. Its `build-and-test` job restores the solution, builds in Release with `-p:DeployToGame=false`, runs the Automated Test Project, and relies on the existing Mod Package target during that build. Its `formatting` job independently enforces CRLF for tracked C# files, restores the solution, and performs the whitespace and style verification above without changing files. The jobs are independent and do not consume artifacts or results from another workflow run.
+
+The Build workflow validates pushes to `main` and retains its checks: it restores the solution, builds in Release with game deployment disabled, runs tests, performs the read-only formatting verification above, and enforces CRLF line endings for tracked C# files.
 
 An eligible SemVer tag, with or without a leading `v`, must point to a commit reachable from remote `main`. From a local `main` branch containing the target commit, publish that branch first, create the tag, and push the tag:
 
