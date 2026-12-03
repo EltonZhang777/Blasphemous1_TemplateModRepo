@@ -155,6 +155,7 @@ OVERLAY_FILES = (
     ".gitignore",
     ".worktreeinclude",
     ".github/workflows/build.yml",
+    ".github/workflows/validate-pr.yml",
     ".github/workflows/release.yml",
     ".github/workflows/discord.yml",
     "NuGet.Config",

@@ -1335,6 +1335,46 @@ class RootDocumentationTests(unittest.TestCase):
         ):
             self.assertIn(marker, stop_states)
 
+    def test_migration_requires_equivalent_pull_request_validation(self):
+        reconciliation = markdown_section(
+            MIGRATION_GUIDE,
+            "## Reconcile CI and Release Semantics",
+            "## Verify and Record Migration Evidence",
+        )
+        application = markdown_section(
+            MIGRATION_GUIDE,
+            "## Apply Approved CI and Release Differences",
+            "## Rollback",
+        )
+
+        for marker in (
+            "semantic equivalence",
+            "not file identity",
+            "every pull-request target branch",
+            "opened, `synchronize`, and `reopened`",
+            "including draft pull requests",
+            "no branch, path, or ignore filters",
+            "`build-and-test`",
+            "`formatting`",
+            "independent",
+            "read-only",
+            "additional safe checks and jobs",
+            "Reject",
+            "broadens permissions",
+            "secrets",
+            "Branch protection",
+        ):
+            self.assertIn(marker, reconciliation)
+        for marker in (
+            "semantic equivalence",
+            "same-name",
+            "proposed merge",
+            "explicit user approval",
+            "never overwrite",
+            "branch protection",
+        ):
+            self.assertIn(marker, application)
+
     def test_migration_refactor_gate_is_the_single_authority(self):
         text = MIGRATION_GUIDE.read_text(encoding="utf-8")
         layout = markdown_section(
@@ -1465,6 +1505,21 @@ class RootDocumentationTests(unittest.TestCase):
         )
 
         for marker in ("|-- Example.cs", "|-- Main.cs", "|-- ModInfo.cs"):
+            self.assertIn(marker, expected_result)
+        for marker in (
+            "|-- build.yml",
+            "|-- validate-pr.yml",
+            "|-- release.yml",
+            "`-- discord.yml",
+            "every pull-request target branch",
+            "opened, `synchronize`, and `reopened`",
+            "including draft pull requests",
+            "`build-and-test`",
+            "`formatting`",
+            "independent",
+            "read-only",
+            "-p:DeployToGame=false",
+        ):
             self.assertIn(marker, expected_result)
         self.assertIn("`Example.cs` contains the generated Mod class", text)
         self.assertIn("plugins/Example.dll", text)

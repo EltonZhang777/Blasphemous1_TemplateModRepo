@@ -95,11 +95,14 @@ Blasphemous.Example/
 |-- scripts/check-crlf.ps1
 `-- .github/workflows/
     |-- build.yml
+    |-- validate-pr.yml
     |-- release.yml
     `-- discord.yml
 ```
 
 The main project targets `net35`. The adjacent Automated Test Project targets `net48`, references the real Mod project, and is not packable. Game deployment is disabled by default; a build creates the Mod Package without requiring a game installation. `Example.cs` contains the generated Mod class, and `Main.cs` contains the startup entry point.
+
+Pull-request validation comes from `validate-pr.yml`. It runs on Windows with .NET 10 for every pull-request target branch on opened, `synchronize`, and `reopened`, including draft pull requests, with no branch, path, or ignore filters. Its two jobs are independent and read-only: `build-and-test` restores, builds in Release with `-p:DeployToGame=false`, runs the Automated Test Project, and relies on the existing Mod Package target during the build; `formatting` independently enforces CRLF and verifies whitespace and style without changing files. `build.yml` remains the Windows .NET 10 validation workflow for pushes to `main`, and the release and Discord workflows retain their existing tag and notification responsibilities.
 
 ## Verify and Record Creation Evidence
 
