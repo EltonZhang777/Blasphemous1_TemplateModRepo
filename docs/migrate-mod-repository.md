@@ -415,6 +415,8 @@ if ($probeEntries.Count -ne 0) {
 
 Expected outcome: `DeployToGame` evaluates to empty or `false`, the probe build exits with code `0`, and the probe directory remains empty. The directory exists before the build, so a target that deploys merely because `DevFolder` exists is exposed. The rebuild forces the deployment target to run instead of being skipped as up to date. If the probe contains anything, stop; deployment is not opt-in.
 
+The `-getProperty:DeployToGame` default-value diagnostic above evaluates `$mainProject` only; it says nothing about the other projects in the solution. The probe build and the normal build pass `DeployToGame=false` as a global MSBuild property, so deployment is disabled for every project in the solution for those two commands. That global property is not a project default and does not constrain a later build that omits it. Before running the normal build, open each remaining project in the solution and confirm, project by project, that none sets `DeployToGame` to `true` and none points `DevFolder` at the real game directory. A project that sets `DeployToGame` to `true` can deploy a later build that omits the property, and a project that points `DevFolder` at the real game directory would send such a deployment to the game profile; stop with `BLOCKED — DECISION REQUIRED` before running the normal build while either condition stands.
+
 Only after the probe exits with code `0` and remains empty, run the normal build and tests:
 
 ```powershell
@@ -493,7 +495,7 @@ dotnet build $solution --configuration Release --no-restore --no-incremental `
   -p:Version=1.2.3 -p:DeployToGame=true -p:DevFolder="$devFolder"
 ```
 
-Expected outcome: the solution build preserves solution-relative paths, and the plugin and intended resources/data artifacts are freshly written or updated in the recorded destination. Compare the deployed plugin's hash or timestamp with the build output; a pre-existing file alone is not evidence. If the prerequisites are unavailable or the owner does not approve touching the game profile, record the deployment check as `NOT RUN` with the reason and owner.
+Expected outcome: every recorded output destination, including the main Mod Package ZIP path, the recorded export locations, and the deployment destination when the opt-in deployment check runs, resolves to the same absolute path recorded during inventory. That destination check, not the successful solution build, is the evidence that solution-relative paths are preserved. The destination check covers ordinary build outputs, so it still runs when the opt-in deployment check is recorded `NOT RUN`; confirm the Mod Package ZIP path and the recorded export locations even when no deployment runs. If an intended artifact appears only under the project directory and not at its recorded destination, the recorded destination did not resolve as recorded; stop with `BLOCKED — DECISION REQUIRED`. When deployment runs, the plugin and intended resources/data artifacts must be freshly written or updated in the recorded destination. Compare the deployed plugin's hash or timestamp with the build output; a pre-existing file alone is not evidence. If the prerequisites are unavailable or the owner does not approve touching the game profile, record the deployment check as `NOT RUN` with the reason and owner.
 
 ## Optional In-Game Smoke
 
@@ -553,7 +555,9 @@ The migration is complete only when all required local checks pass, approved CI 
 - [ ] Every recorded test project passes; the `net48` Automated Test Project is present, non-packable, and not part of the Mod Package.
 - [ ] Restore, `net35` build, recorded tests, package inspection, solution membership, and public-surface comparison pass.
 - [ ] Deployment targets were inspected before the first build; no copy, write, move, or directory-removal operation can bypass `DeployToGame` and `DevFolder`.
+- [ ] Each remaining project in the solution does not set `DeployToGame` to `true` or point `DevFolder` at the real game directory, because the default-value diagnostic covered the main project only; a project that does either stops the migration as `BLOCKED — DECISION REQUIRED`.
 - [ ] The first build explicitly set `DeployToGame=false` against an isolated probe and left it empty; the normal build and tests ran afterward. The explicit opt-in deployment check writes fresh output, or is recorded as `NOT RUN` with reason and owner.
+- [ ] Each recorded output destination, including the main Mod Package ZIP path, the recorded export locations, and the deployment destination when the opt-in deployment check runs, resolves to the same absolute path recorded during inventory, and that holds for ordinary build outputs when the opt-in deployment check is recorded `NOT RUN`; an intended artifact appearing only under the project directory and not at its recorded destination stops the migration as `BLOCKED — DECISION REQUIRED`.
 - [ ] Format checks pass when available, or are recorded as `NOT RUN` with reason and owner.
 - [ ] Existing workflow semantics and secret names/scopes were inventoried before any replacement; only the differences approved in the separate application phase were applied.
 - [ ] Local evidence and the applicable successful hosted-CI result are stored outside the repository and bound to the same exact 40-character final HEAD; any later commit invalidates both.
